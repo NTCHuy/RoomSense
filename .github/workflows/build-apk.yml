@@ -1,0 +1,80 @@
+name: Build RoomSense APK
+
+on:
+  push:
+    branches: [ main, master ]
+  pull_request:
+    branches: [ main, master ]
+  workflow_dispatch:
+    inputs:
+      bundle_pose_model:
+        description: "Bundle MediaPipe pose_landmarker_lite.task (~5.8 MB) into APK"
+        type: boolean
+        default: true
+      enable_oboe:
+        description: "Build native C++/NDK Oboe audio backend (-Proomsense.enableOboe=true)"
+        type: boolean
+        default: false
+      run_unit_tests:
+        description: "Run JVM unit tests before assembling APK"
+        type: boolean
+        default: true
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Set up Android SDK (API 37 + Build Tools)
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android SDK 37 & accept licenses
+        run: |
+          yes | sdkmanager --licenses >/dev/null || true
+          sdkmanager "platforms;android-37" "platform-tools"
+          if [ "${{ inputs.enable_oboe == true }}" = "true" ]; then
+            sdkmanager "cmake;3.22.1" "ndk;27.2.12479018"
+          fi
+
+      - name: Download MediaPipe Pose Landmarker Lite model (optional)
+        if: ${{ github.event_name != 'workflow_dispatch' || inputs.bundle_pose_model }}
+        run: |
+          MODEL_PATH="app/src/main/assets/pose_landmarker_lite.task"
+          if [ ! -f "$MODEL_PATH" ]; then
+            curl -fSL -o "$MODEL_PATH" \
+              "https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/latest/pose_landmarker_lite.task"
+          fi
+
+      - name: Set up Gradle 9.8.1
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "9.8.1"
+
+      - name: Run unit tests
+        if: ${{ github.event_name != 'workflow_dispatch' || inputs.run_unit_tests }}
+        run: |
+          gradle testDebugUnitTest :core:spatial:test --no-daemon \
+            -Proomsense.enableOboe=${{ inputs.enable_oboe == true }}
+
+      - name: Assemble Debug APK
+        run: |
+          gradle :app:assembleDebug --no-daemon \
+            -Proomsense.enableOboe=${{ inputs.enable_oboe == true }}
+
+      - name: Upload Debug APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: RoomSense-debug-apk
+          path: app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+          retention-days: 14

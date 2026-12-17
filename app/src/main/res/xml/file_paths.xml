@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <!-- App-private external storage for offline JSON / glTF / .rslg exports (zero storage permission) -->
+    <external-files-path name="exports" path="exports/" />
+    <external-files-path name="recordings" path="recordings/" />
+    <!-- Internal-storage fallback when external storage is unavailable -->
+    <files-path name="internal_exports" path="exports/" />
+    <files-path name="internal_recordings" path="recordings/" />
+</paths>
