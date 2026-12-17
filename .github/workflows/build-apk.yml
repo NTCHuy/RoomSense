@@ -35,15 +35,14 @@ jobs:
           distribution: temurin
           java-version: "21"
 
-      - name: Set up Android SDK (API 37 + Build Tools)
-        uses: android-actions/setup-android@v3
-
       - name: Install Android SDK 37 & accept licenses
         run: |
-          yes | sdkmanager --licenses >/dev/null || true
-          sdkmanager "platforms;android-37" "platform-tools"
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          SDKMANAGER="$(command -v sdkmanager || find "$SDK_ROOT/cmdline-tools" -name sdkmanager -type f | head -n 1)"
+          yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses >/dev/null || true
+          "$SDKMANAGER" --sdk_root="$SDK_ROOT" "platforms;android-37" "platform-tools"
           if [ "${{ inputs.enable_oboe == true }}" = "true" ]; then
-            sdkmanager "cmake;3.22.1" "ndk;27.2.12479018"
+            "$SDKMANAGER" --sdk_root="$SDK_ROOT" "cmake;3.22.1" "ndk;27.2.12479018"
           fi
 
       - name: Download MediaPipe Pose Landmarker Lite model (optional)
