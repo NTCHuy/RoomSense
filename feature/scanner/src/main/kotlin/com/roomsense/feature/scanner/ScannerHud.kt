@@ -207,7 +207,7 @@ internal fun ScannerHud(
                 } else {
                     null
                 }
-                AnimatedVisibility(
+                androidx.compose.animation.AnimatedVisibility(
                     visible = guidance != null,
                     enter = fadeIn(),
                     exit = fadeOut(),
