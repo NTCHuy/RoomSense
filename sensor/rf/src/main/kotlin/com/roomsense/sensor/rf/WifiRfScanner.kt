@@ -169,6 +169,28 @@ class WifiRfScanner @Inject constructor(
         }
     }
 
+    /** Triggers an immediate Wi-Fi scan + cached results read (safe to call from UI). */
+    fun triggerScanNow() {
+        appScope.launch(rfDispatcher) {
+            if (!hasWifiPermissions()) {
+                _health.value = SensorHealth.Idle
+                return@launch
+            }
+            val wifiManager = context.applicationContext.getSystemService(WifiManager::class.java)
+            if (wifiManager == null) {
+                _health.value = SensorHealth.Unavailable
+                return@launch
+            }
+            if (!wifiManager.isWifiEnabled) {
+                _health.value = SensorHealth.Degraded("Wi-Fi off")
+                return@launch
+            }
+            lastActiveScanNanos = clock.elapsedNanos()
+            requestActiveScan(wifiManager)
+            readCachedScanResults()
+        }
+    }
+
     @Suppress("DEPRECATION")
     private fun requestActiveScan(wifiManager: WifiManager) {
         if (!wifiManager.isWifiEnabled) {

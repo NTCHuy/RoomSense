@@ -28,6 +28,9 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.sin
 
 data class EnvironmentTelemetry(
     val pressureHpa: Float? = null,
@@ -285,6 +288,15 @@ class RfFusionCoordinator @Inject constructor(
     }
 
     /** Re-attempts starting any hardware scanner whose runtime permission was just granted. */
+    /** Manually triggers an immediate Wi-Fi scan and refreshes RF snapshot. */
+    fun triggerWifiScanNow() {
+        wifiScanner.triggerScanNow()
+        appScope.launch(serialDispatcher) {
+            dirty = true
+            publishSnapshot(force = true)
+        }
+    }
+
     fun refreshPermissionsAndRestart() {
         synchronized(lifecycleLock) {
             if (!collectorsStarted || replayMode) return
@@ -476,14 +488,22 @@ class RfFusionCoordinator @Inject constructor(
     }
 
     private fun lookupPose(timestampNanos: Long): Pose3D? {
-        if (poseHistory.isEmpty()) return null
+        if (poseHistory.isEmpty()) return pdr.currentPose()
         val newest = poseHistory.last()
         if (timestampNanos >= newest.timestampNanos) {
-            return if (timestampNanos - newest.timestampNanos <= MAX_POSE_STALENESS_NANOS) newest else null
+            return if (timestampNanos - newest.timestampNanos <= MAX_POSE_STALENESS_NANOS || pdr.isFallbackActive) {
+                newest
+            } else {
+                null
+            }
         }
         var prev = poseHistory.first()
         if (timestampNanos <= prev.timestampNanos) {
-            return if (prev.timestampNanos - timestampNanos <= MAX_POSE_STALENESS_NANOS) prev else null
+            return if (prev.timestampNanos - timestampNanos <= MAX_POSE_STALENESS_NANOS || pdr.isFallbackActive) {
+                prev
+            } else {
+                null
+            }
         }
         for (cur in poseHistory) {
             if (cur.timestampNanos >= timestampNanos) {
@@ -542,22 +562,35 @@ class RfFusionCoordinator @Inject constructor(
 
         val nodes = ArrayList<RfNodeModel>(bleTracks.size + 4)
         var totalRejected = 0
+        val latestObserverPos = poseHistory.lastOrNull()?.position ?: pdr.currentPose()?.position ?: Vec3(0f, ImuBarometerPdr.DEFAULT_HANDHELD_HEIGHT_M, 0f)
         for (t in bleTracks.values) {
             totalRejected += t.filter.rejectedOutliers
-            val est = t.trilaterator.currentEstimate ?: continue
             if (!t.filter.hasEstimate) continue
+            val est = t.trilaterator.currentEstimate
+            val pos = if (est != null) {
+                est.position
+            } else {
+                // Provisional ring placement around the user until walking builds a synthetic aperture.
+                val range = t.lastRangeMeters.coerceIn(0.6f, 12.0f)
+                val angleRad = ((t.key.hashCode() and 0xFFFF) / 65536.0) * (2.0 * PI)
+                Vec3(
+                    x = latestObserverPos.x + (range * sin(angleRad)).toFloat(),
+                    y = (latestObserverPos.y - 0.35f).coerceAtLeast(0.4f),
+                    z = latestObserverPos.z - (range * cos(angleRad)).toFloat(),
+                )
+            }
             nodes.add(
                 RfNodeModel(
                     id = t.key,
                     label = t.label,
-                    estimatedPosition = est.position,
-                    uncertaintyRadiusMeters = est.uncertaintyRadiusMeters,
+                    estimatedPosition = pos,
+                    uncertaintyRadiusMeters = est?.uncertaintyRadiusMeters ?: t.lastRangeMeters.coerceIn(1.5f, 8.0f),
                     filteredRssiDbm = t.filter.filteredRssiDbm,
-                    sampleCount = est.sampleCount,
+                    sampleCount = est?.sampleCount ?: 1,
                     isPersonalDeviceHint = t.isPersonalHint,
                     kind = RfNodeKind.BLE,
-                    isConverged = est.isConverged,
-                    apertureMeters = est.apertureMeters,
+                    isConverged = est?.isConverged ?: false,
+                    apertureMeters = est?.apertureMeters ?: 0f,
                     manufacturerLabel = t.manufacturerLabel,
                     txPowerDbm = t.txPowerDbm,
                     estimatedRangeMeters = t.lastRangeMeters,

@@ -208,9 +208,35 @@ fun ScannerScreen(
     }
 
     if (state.showRfInspector) {
+        val hasBlePerms = state.permissions.isGranted(PermissionGroup.BLUETOOTH) &&
+            state.permissions.isGranted(PermissionGroup.LOCATION_WIFI)
+        val hasWifiPerms = state.permissions.isGranted(PermissionGroup.LOCATION_WIFI)
         RfInspectorDialog(
             snapshot = state.mapSnapshot,
             rfState = state.rfState,
+            initialTab = state.rfInspectorTab,
+            hasBlePermission = hasBlePerms,
+            hasWifiPermission = hasWifiPerms,
+            onRequestBlePermission = {
+                val missing = (
+                    state.permissions.missingFor(PermissionGroup.BLUETOOTH) +
+                        state.permissions.missingFor(PermissionGroup.LOCATION_WIFI)
+                    ).distinct()
+                if (missing.isNotEmpty()) {
+                    permissionLauncher.launch(missing.toTypedArray())
+                } else {
+                    viewModel.setPermissionsDialogVisible(true)
+                }
+            },
+            onRequestWifiPermission = {
+                val missing = state.permissions.missingFor(PermissionGroup.LOCATION_WIFI)
+                if (missing.isNotEmpty()) {
+                    permissionLauncher.launch(missing.toTypedArray())
+                } else {
+                    viewModel.setPermissionsDialogVisible(true)
+                }
+            },
+            onTriggerWifiScan = viewModel::triggerWifiScanNow,
             onSelectWifiBssid = viewModel::selectWifiBssid,
             onResetRf = viewModel::resetRfHistory,
             onDismiss = { viewModel.setRfInspectorVisible(false) },

@@ -376,15 +376,51 @@ internal fun OrbitRoomViewport(
                         }
                     }
                     val devicePos = snapshot.devicePoseGrid.position
-                    val headingTip = devicePos + snapshot.devicePoseGrid.forward() * 0.35f
+                    val fwd = snapshot.devicePoseGrid.forward()
+                    val right = snapshot.devicePoseGrid.right()
+                    val headingTip = devicePos + fwd * 0.72f
+                    val barbLeft = headingTip - fwd * 0.18f - right * 0.14f
+                    val barbRight = headingTip - fwd * 0.18f + right * 0.14f
+                    val fovLeft = devicePos + fwd * 0.90f - right * 0.48f
+                    val fovRight = devicePos + fwd * 0.90f + right * 0.48f
                     SphereNode(
-                        radius = 0.055f,
+                        radius = 0.065f,
                         position = devicePos.toScenePosition(),
                         materialInstance = phoneMat,
+                    )
+                    SphereNode(
+                        radius = 0.032f,
+                        position = headingTip.toScenePosition(),
+                        materialInstance = pathMat,
                     )
                     LineNode(
                         start = devicePos.toScenePosition(),
                         end = headingTip.toScenePosition(),
+                        materialInstance = pathMat,
+                    )
+                    LineNode(
+                        start = headingTip.toScenePosition(),
+                        end = barbLeft.toScenePosition(),
+                        materialInstance = pathMat,
+                    )
+                    LineNode(
+                        start = headingTip.toScenePosition(),
+                        end = barbRight.toScenePosition(),
+                        materialInstance = pathMat,
+                    )
+                    LineNode(
+                        start = devicePos.toScenePosition(),
+                        end = fovLeft.toScenePosition(),
+                        materialInstance = axisZMat,
+                    )
+                    LineNode(
+                        start = devicePos.toScenePosition(),
+                        end = fovRight.toScenePosition(),
+                        materialInstance = axisZMat,
+                    )
+                    LineNode(
+                        start = fovLeft.toScenePosition(),
+                        end = fovRight.toScenePosition(),
                         materialInstance = axisZMat,
                     )
                 }

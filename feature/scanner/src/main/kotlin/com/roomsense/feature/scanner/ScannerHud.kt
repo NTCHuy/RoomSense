@@ -214,7 +214,7 @@ internal fun ScannerHud(
                     exit = fadeOut(),
                     modifier = Modifier
                         .align(Alignment.TopStart)
-                        .padding(end = if (state.showMiniMap && (snap.stats.occupiedVoxels > 0 || snap.planes.isNotEmpty() || snap.trajectoryGrid.isNotEmpty())) 116.dp else 0.dp),
+                        .padding(end = if (state.showMiniMap) 132.dp else 0.dp),
                 ) {
                     if (guidance != null) {
                         BannerPill(text = guidance, accent = Amber)
@@ -226,11 +226,8 @@ internal fun ScannerHud(
                     horizontalAlignment = Alignment.End,
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    val hasMiniMapContent = snap.stats.occupiedVoxels > 0 ||
-                        snap.planes.isNotEmpty() ||
-                        snap.trajectoryGrid.isNotEmpty()
                     AnimatedVisibility(
-                        visible = state.showMiniMap && hasMiniMapContent,
+                        visible = state.showMiniMap,
                         enter = fadeIn(),
                         exit = fadeOut(),
                     ) {

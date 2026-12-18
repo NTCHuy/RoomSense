@@ -36,6 +36,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import com.roomsense.core.sensors.SensorHealth
 import com.roomsense.core.spatial.RfNodeKind
 import com.roomsense.core.spatial.RfNodeModel
 import com.roomsense.core.spatial.RoomMapSnapshot
@@ -60,11 +63,17 @@ private val RfMuted = Color(0xFF94A3B8)
 internal fun RfInspectorDialog(
     snapshot: RoomMapSnapshot,
     rfState: RfFusionState,
+    initialTab: Int = 0,
+    hasBlePermission: Boolean = true,
+    hasWifiPermission: Boolean = true,
+    onRequestBlePermission: () -> Unit = {},
+    onRequestWifiPermission: () -> Unit = {},
+    onTriggerWifiScan: () -> Unit = {},
     onSelectWifiBssid: (String?) -> Unit,
     onResetRf: () -> Unit,
     onDismiss: () -> Unit,
 ) {
-    var selectedTab by remember { mutableIntStateOf(0) }
+    var selectedTab by remember(initialTab) { mutableIntStateOf(initialTab) }
     val nodes = snapshot.rfNodes
     val alignment = snapshot.originAlignment
     val env = rfState.environment
@@ -143,11 +152,27 @@ internal fun RfInspectorDialog(
                 ) {
                     when (selectedTab) {
                         0 -> {
+                            if (!isDemo && !hasBlePermission) {
+                                RfActionBanner(
+                                    status = "Bluetooth & Location permission required",
+                                    accent = RfAmber,
+                                    actionLabel = "Grant",
+                                    onAction = onRequestBlePermission,
+                                )
+                            } else if (!isDemo && rfState.bleHealth is SensorHealth.Degraded) {
+                                val bleDegraded = rfState.bleHealth as SensorHealth.Degraded
+                                RfActionBanner(
+                                    status = "BLE: ${bleDegraded.reason}",
+                                    accent = RfAmber,
+                                    actionLabel = null,
+                                    onAction = {},
+                                )
+                            }
                             if (nodes.isEmpty()) {
-                                val hint = if (rfState.bleDetectedCount > 0) {
-                                    "${rfState.bleDetectedCount} BLE advertisers heard — walk smoothly once ARCore SLAM locks to trilaterate 3D positions."
-                                } else {
-                                    "No localized RF emitters yet. Grant Bluetooth & Location permissions and walk around the room to build a synthetic aperture."
+                                val hint = when {
+                                    !isDemo && !hasBlePermission -> "Tap Grant above to start BLE radar."
+                                    rfState.bleDetectedCount > 0 -> "${rfState.bleDetectedCount} BLE signals heard — sampling RSSI…"
+                                    else -> "Listening for nearby BLE devices…"
                                 }
                                 Text(hint, color = RfMuted, fontSize = 12.sp)
                             } else {
@@ -159,13 +184,40 @@ internal fun RfInspectorDialog(
                         }
 
                         1 -> {
-                            Text(
-                                text = "FILTER 3D HEATMAP BY ACCESS POINT",
-                                color = RfMuted,
-                                fontFamily = FontFamily.Monospace,
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.Bold,
-                            )
+                            if (!isDemo && !hasWifiPermission) {
+                                RfActionBanner(
+                                    status = "Location & Nearby Wi-Fi permission required",
+                                    accent = RfAmber,
+                                    actionLabel = "Grant",
+                                    onAction = onRequestWifiPermission,
+                                )
+                            } else if (!isDemo && rfState.wifiHealth is SensorHealth.Degraded) {
+                                val wifiDegraded = rfState.wifiHealth as SensorHealth.Degraded
+                                RfActionBanner(
+                                    status = "Wi-Fi: ${wifiDegraded.reason}",
+                                    accent = RfAmber,
+                                    actionLabel = "Retry",
+                                    onAction = onTriggerWifiScan,
+                                )
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = "ACCESS POINTS",
+                                    color = RfMuted,
+                                    fontFamily = FontFamily.Monospace,
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                                if (!isDemo && hasWifiPermission) {
+                                    TextButton(onClick = onTriggerWifiScan) {
+                                        Text("Scan Now", color = RfCyan, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                                    }
+                                }
+                            }
                             val selected = snapshot.selectedWifiBssid
                             ApFilterRow(
                                 title = "All APs (strongest per cell)",
@@ -194,7 +246,11 @@ internal fun RfInspectorDialog(
                             }
                             if (aps.isEmpty()) {
                                 Text(
-                                    text = "No Wi-Fi scan batches collected yet. Enable Wi-Fi and grant Location / Nearby Wi-Fi permission.",
+                                    text = if (!isDemo && !hasWifiPermission) {
+                                        "Tap Grant above to scan nearby Wi-Fi networks."
+                                    } else {
+                                        "No Wi-Fi access points yet — tap Scan Now."
+                                    },
                                     color = RfMuted,
                                     fontSize = 12.sp,
                                 )
@@ -432,6 +488,43 @@ private fun TelemetryRow(label: String, value: String, accent: Color) {
         Column(modifier = Modifier.padding(horizontal = 11.dp, vertical = 8.dp)) {
             Text(label, color = RfMuted, fontSize = 10.5.sp)
             Text(value, color = accent, fontFamily = FontFamily.Monospace, fontSize = 11.sp, fontWeight = FontWeight.Medium)
+        }
+    }
+}
+
+@Composable
+private fun RfActionBanner(
+    status: String,
+    accent: Color,
+    actionLabel: String?,
+    onAction: () -> Unit,
+) {
+    Surface(
+        shape = RoundedCornerShape(11.dp),
+        color = accent.copy(alpha = 0.12f),
+        border = BorderStroke(1.dp, accent.copy(alpha = 0.5f)),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 11.dp, vertical = 8.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = status,
+                color = Color.White,
+                fontSize = 11.5.sp,
+                modifier = Modifier.weight(1f),
+            )
+            if (actionLabel != null) {
+                Button(
+                    onClick = onAction,
+                    colors = ButtonDefaults.buttonColors(containerColor = accent, contentColor = Color(0xFF081018)),
+                    shape = RoundedCornerShape(8.dp),
+                ) {
+                    Text(actionLabel, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                }
+            }
         }
     }
 }

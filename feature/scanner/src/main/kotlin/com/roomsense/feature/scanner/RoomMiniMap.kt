@@ -76,7 +76,7 @@ internal fun RoomMiniMap(
 
     Surface(
         modifier = modifier
-            .size(108.dp)
+            .size(124.dp)
             .clickable { zoomMode = (zoomMode + 1) % 3 },
         shape = RoundedCornerShape(14.dp),
         color = MiniGlass,
@@ -236,29 +236,67 @@ internal fun RoomMiniMap(
                     }
                 }
 
-                // Device pose arrow + FOV wedge (yaw=0 faces -Z -> screen up)
+                // High-contrast 60° FOV radar cone + directional look chevron (yaw=0 faces -Z -> screen up)
                 val devO = toPx(dev.position.x, dev.position.z)
                 val yaw = dev.rotation.toYawRadians()
                 val fx = -sin(yaw)
                 val fz = -cos(yaw)
                 val rx = cos(yaw)
                 val rz = -sin(yaw)
-                val fovLen = 14f
-                val fovHalf = 7.5f
+                val fovLen = 30.dp.toPx()
+                val fovHalf = fovLen * 0.58f
+                val leftRay = Offset(devO.x + fx * fovLen - rx * fovHalf, devO.y + fz * fovLen - rz * fovHalf)
+                val rightRay = Offset(devO.x + fx * fovLen + rx * fovHalf, devO.y + fz * fovLen + rz * fovHalf)
                 val fov = Path().apply {
                     moveTo(devO.x, devO.y)
-                    lineTo(devO.x + fx * fovLen + rx * fovHalf, devO.y + fz * fovLen + rz * fovHalf)
-                    lineTo(devO.x + fx * fovLen - rx * fovHalf, devO.y + fz * fovLen - rz * fovHalf)
+                    lineTo(rightRay.x, rightRay.y)
+                    lineTo(leftRay.x, leftRay.y)
                     close()
                 }
-                drawPath(fov, color = MiniCyan.copy(alpha = 0.28f))
-                drawCircle(Color.White, radius = 3.2f, center = devO)
-                drawCircle(MiniCyan, radius = 1.7f, center = devO)
+                drawPath(fov, color = MiniCyan.copy(alpha = 0.26f))
+                drawLine(MiniCyan.copy(alpha = 0.72f), devO, leftRay, strokeWidth = 1.3f, cap = StrokeCap.Round)
+                drawLine(MiniCyan.copy(alpha = 0.72f), devO, rightRay, strokeWidth = 1.3f, cap = StrokeCap.Round)
+
+                // Crisp directional chevron pointing in exact camera look direction
+                val tipLen = 10.dp.toPx()
+                val wingBack = 4.5.dp.toPx()
+                val wingSide = 5.5.dp.toPx()
+                val notchBack = 1.8.dp.toPx()
+                val arrow = Path().apply {
+                    moveTo(devO.x + fx * tipLen, devO.y + fz * tipLen)
+                    lineTo(devO.x - fx * wingBack + rx * wingSide, devO.y - fz * wingBack + rz * wingSide)
+                    lineTo(devO.x - fx * notchBack, devO.y - fz * notchBack)
+                    lineTo(devO.x - fx * wingBack - rx * wingSide, devO.y - fz * wingBack - rz * wingSide)
+                    close()
+                }
+                drawPath(arrow, color = Color.White)
+                drawPath(arrow, color = MiniCyan, style = Stroke(width = 1.4f))
             }
 
+            val headingDeg = (((-snapshot.devicePose.rotation.toYawDegrees()) % 360f) + 360f) % 360f
+            val cardinal = when (((headingDeg + 22.5f) / 45f).toInt() % 8) {
+                0 -> "N"
+                1 -> "NE"
+                2 -> "E"
+                3 -> "SE"
+                4 -> "S"
+                5 -> "SW"
+                6 -> "W"
+                else -> "NW"
+            }
+            Text(
+                text = "$cardinal ${headingDeg.toInt()}°",
+                color = MiniCyan,
+                fontFamily = FontFamily.Monospace,
+                fontSize = 8.5.sp,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(start = 5.dp, top = 3.dp),
+            )
             Text(
                 text = "N",
-                color = Color(0xAA94A3B8),
+                color = Color(0xCC94A3B8),
                 fontFamily = FontFamily.Monospace,
                 fontSize = 8.sp,
                 fontWeight = FontWeight.Bold,

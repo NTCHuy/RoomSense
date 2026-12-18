@@ -143,6 +143,7 @@ private data class LocalScannerState(
     val showDiagnosticsSheet: Boolean = false,
     val showChangeLogDialog: Boolean = false,
     val showRfInspector: Boolean = false,
+    val rfInspectorTab: Int = 0,
     val showAcousticInspector: Boolean = false,
     val showHumanInspector: Boolean = false,
     val showExportDialog: Boolean = false,
@@ -218,6 +219,7 @@ data class ScannerUiState(
     val showDiagnosticsSheet: Boolean = false,
     val showChangeLogDialog: Boolean = false,
     val showRfInspector: Boolean = false,
+    val rfInspectorTab: Int = 0,
     val showAcousticInspector: Boolean = false,
     val showHumanInspector: Boolean = false,
     val showExportDialog: Boolean = false,
@@ -324,6 +326,7 @@ class ScannerViewModel @Inject constructor(
             showDiagnosticsSheet = loc.showDiagnosticsSheet,
             showChangeLogDialog = loc.showChangeLogDialog,
             showRfInspector = loc.showRfInspector,
+            rfInspectorTab = loc.rfInspectorTab,
             showAcousticInspector = loc.showAcousticInspector,
             showHumanInspector = loc.showHumanInspector,
             showExportDialog = loc.showExportDialog,
@@ -666,8 +669,13 @@ class ScannerViewModel @Inject constructor(
         local.update { it.copy(showChangeLogDialog = visible) }
     }
 
-    fun setRfInspectorVisible(visible: Boolean) {
-        local.update { it.copy(showRfInspector = visible) }
+    fun setRfInspectorVisible(visible: Boolean, initialTab: Int? = null) {
+        local.update {
+            it.copy(
+                showRfInspector = visible,
+                rfInspectorTab = initialTab ?: it.rfInspectorTab,
+            )
+        }
     }
 
     fun setAcousticInspectorVisible(visible: Boolean) {
@@ -680,13 +688,14 @@ class ScannerViewModel @Inject constructor(
 
     fun onSensorPillClicked(modality: SensorModality) {
         when (modality) {
-            SensorModality.BLE_RADAR,
+            SensorModality.BLE_RADAR -> setRfInspectorVisible(true, initialTab = 0)
             SensorModality.WIFI_RSSI,
             SensorModality.WIFI_RTT,
+            -> setRfInspectorVisible(true, initialTab = 1)
             SensorModality.MAGNETOMETER,
             SensorModality.IMU_BAROMETER,
             SensorModality.UWB,
-            -> setRfInspectorVisible(true)
+            -> setRfInspectorVisible(true, initialTab = 2)
             SensorModality.ACOUSTIC_SONAR -> setAcousticInspectorVisible(true)
             SensorModality.HUMAN_VISION -> setHumanInspectorVisible(true)
             SensorModality.ARCORE_SLAM,
@@ -1143,6 +1152,11 @@ class ScannerViewModel @Inject constructor(
 
     fun selectWifiBssid(bssid: String?) {
         rfCoordinator.selectWifiBssid(bssid)
+    }
+
+    fun triggerWifiScanNow() {
+        rfCoordinator.triggerWifiScanNow()
+        showBanner("Scanning Wi-Fi access points…")
     }
 
     fun resetRfHistory() {

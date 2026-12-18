@@ -53,6 +53,9 @@ class ImuBarometerPdr(
     val isFallbackActive: Boolean
         get() = !isVisualTracking && currentPose != null && (standaloneMode || visualLostSinceNanos > 0L)
 
+    /** Latest known 6-DoF pose (ARCore or standalone PDR), if initialized. */
+    fun currentPose(): Pose3D? = currentPose
+
     /** Enables or disables continuous non-ARCore standalone 6-DoF tracking mode. */
     fun setStandaloneMode(enabled: Boolean, initialHeightMeters: Float = DEFAULT_HANDHELD_HEIGHT_M) {
         standaloneMode = enabled
@@ -216,9 +219,10 @@ class ImuBarometerPdr(
         }
 
         // 2. Weinberg peak-valley step detection on low-pass dynamic acceleration.
+        val activeThreshold = if (standaloneMode) (stepThresholdMps2 * 0.78f) else stepThresholdMps2
         var nextPos = pose.position
         var stepped = false
-        if (smoothedDynAccel > stepThresholdMps2) {
+        if (smoothedDynAccel > activeThreshold) {
             if (!inStepPeak) {
                 inStepPeak = true
                 windowPeak = smoothedDynAccel
@@ -227,7 +231,7 @@ class ImuBarometerPdr(
             }
         } else if (inStepPeak) {
             if (smoothedDynAccel < windowValley) windowValley = smoothedDynAccel
-            if (smoothedDynAccel < -0.25f * stepThresholdMps2) {
+            if (smoothedDynAccel < -0.25f * activeThreshold) {
                 if (timestampNanos - lastStepNanos >= minStepIntervalNanos) {
                     val amplitude = (windowPeak - windowValley).coerceAtLeast(0.2f)
                     val stepLen = (weinbergK * amplitude.toDouble().pow(0.25).toFloat()).coerceIn(0.35f, 0.85f)

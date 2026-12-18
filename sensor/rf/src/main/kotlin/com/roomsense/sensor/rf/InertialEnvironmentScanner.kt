@@ -8,6 +8,7 @@ import android.hardware.SensorManager
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.Process
+import com.roomsense.core.common.MonotonicClock
 import com.roomsense.core.sensors.SensorFrame
 import com.roomsense.core.sensors.SensorHealth
 import com.roomsense.core.sensors.SensorModality
@@ -36,6 +37,7 @@ import kotlin.math.sqrt
 @Singleton
 class InertialEnvironmentScanner @Inject constructor(
     @ApplicationContext private val context: Context,
+    private val clock: MonotonicClock,
 ) : SensorModule {
 
     override val modality: SensorModality = SensorModality.IMU_BAROMETER
@@ -88,7 +90,9 @@ class InertialEnvironmentScanner @Inject constructor(
 
     private val listener = object : SensorEventListener {
         override fun onSensorChanged(event: SensorEvent) {
-            val ts = event.timestamp
+            // Normalize onto MonotonicClock (elapsedRealtimeNanos) so IMU/PDR timestamps match
+            // BLE ScanResult.timestampNanos and WifiRfScanner across all Android vendors.
+            val ts = clock.elapsedNanos()
             when (event.sensor.type) {
                 Sensor.TYPE_ACCELEROMETER -> {
                     lastAccel = Vec3(event.values[0], event.values[1], event.values[2])
