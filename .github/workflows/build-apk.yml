@@ -37,16 +37,29 @@ jobs:
 
       - name: Install Android SDK 37 & accept licenses
         run: |
-          yes | sdkmanager --licenses >/dev/null || true
-          sdkmanager "platforms;android-37.0" "build-tools;37.0.0" "platform-tools"
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          SDKMANAGER="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
+          if [ ! -x "$SDKMANAGER" ]; then
+            SDKMANAGER="$(find "$SDK_ROOT/cmdline-tools" -name sdkmanager -type f 2>/dev/null | head -n 1)"
+          fi
+          if [ -z "$SDKMANAGER" ] || [ ! -x "$SDKMANAGER" ]; then
+            echo "sdkmanager not found under $SDK_ROOT" >&2
+            exit 1
+          fi
+          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "$(dirname "$SDKMANAGER")" >> "$GITHUB_PATH"
+          yes | "$SDKMANAGER" --licenses >/dev/null || true
+          "$SDKMANAGER" "platforms;android-37.0" "build-tools;37.0.0" "platform-tools"
           if [ "${{ inputs.enable_oboe == true }}" = "true" ]; then
-            sdkmanager "cmake;3.22.1" "ndk;27.2.12479018"
+            "$SDKMANAGER" "cmake;3.22.1" "ndk;27.2.12479018"
           fi
 
       - name: Download MediaPipe Pose Landmarker Lite model (optional)
         if: ${{ github.event_name != 'workflow_dispatch' || inputs.bundle_pose_model }}
         run: |
           MODEL_PATH="app/src/main/assets/pose_landmarker_lite.task"
+          mkdir -p "$(dirname "$MODEL_PATH")"
           if [ ! -f "$MODEL_PATH" ]; then
             curl -fSL -o "$MODEL_PATH" \
               "https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/latest/pose_landmarker_lite.task"
