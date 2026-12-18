@@ -53,4 +53,24 @@ class BleSignalFilterTest {
         assertTrue(BleDeviceIdentity.isPersonalDeviceHint(0x0087, emptyList(), "Fitness Watch"))
         assertFalse(BleDeviceIdentity.isPersonalDeviceHint(0x004C, emptyList(), "Living Room TV"))
     }
+
+    @Test
+    fun `adapts smoothly when user walks away from beacon without locking out`() {
+        val filter = BleSignalFilter(windowSize = 8, minSamplesBeforeRejection = 5, outlierSigma = 2.0f)
+        var ts = 1_000_000_000L
+        // Close to beacon (-58 dBm)
+        repeat(6) {
+            filter.ingest(-58, ts)
+            ts += 250_000_000L
+        }
+        // Walk steadily farther away (-70 dBm)
+        var acceptedCount = 0
+        repeat(8) {
+            val out = filter.ingest(-70, ts)
+            if (out.accepted) acceptedCount++
+            ts += 250_000_000L
+        }
+        assertTrue("Filter should recover after sustained distance increase (accepted=$acceptedCount)", acceptedCount >= 5)
+        assertTrue("Filtered RSSI should track downward toward -70 dBm (got=${filter.filteredRssiDbm})", filter.filteredRssiDbm < -64f)
+    }
 }

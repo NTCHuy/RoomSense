@@ -68,14 +68,16 @@ class BleSignalFilter(
     private val minSamplesBeforeRejection: Int = 5,
     private val outlierSigma: Float = 2.0f,
     private val pathLossExponent: Float = 2.6f,
-    processNoiseQ: Float = 0.08f,
+    processNoiseQ: Float = 0.35f,
     measurementNoiseR: Float = 6.5f,
+    private val maxConsecutiveRejections: Int = 2,
 ) {
     private val window = FloatArray(windowSize.coerceAtLeast(4))
     private var windowCount = 0
     private var windowHead = 0
     private var lastTimestampNanos = 0L
     private var rejectedCount = 0
+    private var consecutiveRejections = 0
     private val kalman = KalmanFilter1D(processNoiseQ, measurementNoiseR)
 
     val filteredRssiDbm: Float get() = kalman.estimate
@@ -91,9 +93,15 @@ class BleSignalFilter(
         val (mean, variance) = computeWindowStats()
         val stdDev = sqrt(variance).coerceAtLeast(1.2f)
 
-        // Single-direction rejection: discard sudden downward multipath fades (< mean - 2σ).
-        if (windowCount >= minSamplesBeforeRejection && raw < mean - outlierSigma * stdDev) {
+        // Single-direction rejection: discard transient downward multipath fades (< mean - 2σ),
+        // but allow sustained lower readings after maxConsecutiveRejections so walking away from
+        // a beacon never locks out the filter.
+        if (windowCount >= minSamplesBeforeRejection &&
+            raw < mean - outlierSigma * stdDev &&
+            consecutiveRejections < maxConsecutiveRejections
+        ) {
             rejectedCount++
+            consecutiveRejections++
             val current = kalman.estimate
             return BleFilterOutput(
                 accepted = false,
@@ -104,6 +112,13 @@ class BleSignalFilter(
                 rejectedOutliers = rejectedCount,
             )
         }
+        if (consecutiveRejections >= maxConsecutiveRejections) {
+            // Sustained lower RSSI confirmed: re-center the rolling window at the new distance.
+            window[0] = raw
+            windowCount = 1
+            windowHead = 1
+        }
+        consecutiveRejections = 0
 
         // Append accepted sample into circular buffer.
         window[windowHead] = raw
