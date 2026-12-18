@@ -611,7 +611,7 @@ private class Camera2SessionController(
         return ids.firstOrNull()
     }
 
-    private fun chooseBestSize(choices: Array<Size>, targetLongEdge: Int): Size {
+    private fun chooseBestSize(choices: Array<out Size>, targetLongEdge: Int): Size {
         if (choices.isEmpty()) return Size(targetLongEdge, (targetLongEdge * 3) / 4)
         return choices.minByOrNull { s ->
             val longEdge = max(s.width, s.height)
