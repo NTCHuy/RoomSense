@@ -703,10 +703,16 @@ private fun ArUnavailableFallback(
             "Open 3D Orbit Demo",
             onSwitchToDemoOrbit,
         )
+        state.capabilities.supportsSensorFusionFallback && !state.permissions.hasCamera -> FallbackCopy(
+            "Camera Permission Required",
+            "Grant Camera access to start live Sensor-Fusion scanning.",
+            "Grant Camera Access",
+            onRequestCameraPermission,
+        )
         !state.capabilities.hasCamera ||
             state.capabilities.arCoreInstallState == ArCoreInstallState.UNSUPPORTED_DEVICE -> FallbackCopy(
             "ARCore Not Supported",
-            "This device or emulator lacks Google Play Services for AR. You can inspect the greedy-meshed voxel engine and Live Diff in the interactive 3D Orbit viewer.",
+            "This device or emulator lacks Google Play Services for AR.",
             "Open 3D Demo Room",
             onSwitchToDemoOrbit,
         )

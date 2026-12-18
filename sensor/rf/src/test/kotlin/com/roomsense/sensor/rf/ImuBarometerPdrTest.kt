@@ -50,4 +50,27 @@ class ImuBarometerPdrTest {
         pdr.onVisualPose(Pose3D(Vec3(0.2f, 1.25f, -0.6f), Quat.IDENTITY, ts + 20_000_000L, FrameId.ARCORE_WORLD, TrackingQuality.TRACKING))
         assertNull(pdr.onImu(ts + 40_000_000L, Vec3(0f, g, 0f), Vec3.ZERO))
     }
+
+    @Test
+    fun `standalone non-ARCore mode runs continuously without visual seed and supports manual step nudge`() {
+        val pdr = ImuBarometerPdr(maxFallbackDurationSec = 1.0f)
+        val g = 9.80665f
+
+        pdr.setStandaloneMode(true, initialHeightMeters = 1.40f)
+        pdr.onOrientation(Quat.fromYawDegrees(90f))
+
+        val first = pdr.onImu(1_000_000_000L, Vec3(0f, g, 0f), Vec3.ZERO)
+        assertNotNull(first)
+        assertEquals(TrackingQuality.PDR_FALLBACK, first!!.trackingQuality)
+        assertEquals(1.40f, first.position.y, 0.01f)
+
+        // Advance well past maxFallbackDurationSec (5 seconds later) — must keep emitting in standalone mode
+        val later = pdr.onImu(6_000_000_000L, Vec3(0f, g, 0f), Vec3.ZERO)
+        assertNotNull("Standalone mode must not expire after maxFallbackDurationSec", later)
+
+        val nudged = pdr.nudgeStep(0.60f, 6_050_000_000L)
+        assertNotNull(nudged)
+        assertEquals(1, pdr.stepCount)
+        assertTrue("Expected forward movement on manual nudge", nudged!!.position.distanceTo(Vec3(0f, 1.40f, 0f)) > 0.55f)
+    }
 }

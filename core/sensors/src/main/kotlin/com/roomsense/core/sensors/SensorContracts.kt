@@ -14,7 +14,7 @@ enum class SensorModality(
     val implementedInPhase: Int,
 ) {
     ARCORE_SLAM("SLAM", "ARCore Visual-Inertial SLAM", 1),
-    RAW_DEPTH("Depth", "ARCore Raw Depth API", 2),
+    RAW_DEPTH("Depth", "Visual Depth / Parallax MVS", 2),
     BLE_RADAR("BLE", "BLE Low-Latency Radar", 3),
     WIFI_RSSI("Wi-Fi", "Wi-Fi RSSI Heatmap", 3),
     WIFI_RTT("RTT", "Wi-Fi RTT (802.11mc FTM)", 3),
@@ -78,6 +78,7 @@ data class DeviceCapabilities(
     val nativeAudioSampleRateHz: Int = 48_000,
     val hasAccelerometer: Boolean = false,
     val hasGyroscope: Boolean = false,
+    val hasRotationVector: Boolean = false,
     val hasMagnetometer: Boolean = false,
     val hasBarometer: Boolean = false,
     val hasLightSensor: Boolean = false,
@@ -85,6 +86,8 @@ data class DeviceCapabilities(
     val hasDualMicrophones: Boolean get() = microphoneCount >= 2
     val isArReady: Boolean get() =
         hasCamera && arCoreInstallState == ArCoreInstallState.SUPPORTED_INSTALLED
+    val supportsSensorFusionFallback: Boolean get() =
+        hasCamera && (hasRotationVector || (hasAccelerometer && hasGyroscope))
 }
 
 /**
@@ -190,6 +193,7 @@ sealed interface SensorFrame {
 enum class DepthSourceMode(val shortLabel: String) {
     RAW_DEPTH("Raw Depth"),
     AUTOMATIC_DEPTH("Auto Depth"),
+    MONOCULAR_PARALLAX("Parallax MVS"),
 }
 
 /**

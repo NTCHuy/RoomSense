@@ -113,6 +113,7 @@ class RoomMapEngine(
     fun onPdrFallbackPose(
         pdrGridPose: Pose3D,
         epochMillis: Long = System.currentTimeMillis(),
+        syntheticFloorPlane: DetectedPlane? = null,
     ) {
         if (isDemoRoomLoaded) return
         val tagged = pdrGridPose.copy(
@@ -121,6 +122,9 @@ class RoomMapEngine(
         )
         latestGridPose = tagged
         latestRoomPose = alignment.toRoomPose(tagged)
+        if (syntheticFloorPlane != null) {
+            planes[syntheticFloorPlane.id] = syntheticFloorPlane
+        }
         val prev = trajectoryGrid.lastOrNull()
         if (prev == null || prev.distanceTo(tagged.position) >= minTrajectoryStepMeters) {
             if (trajectoryGrid.size >= maxTrajectoryPoints) trajectoryGrid.removeFirst()

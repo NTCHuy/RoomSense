@@ -150,6 +150,32 @@ class RfFusionCoordinator @Inject constructor(
         frameTap = tap
     }
 
+    /** Enables continuous non-ARCore IMU + RotationVector + Step-PDR tracking on ARCore-less phones. */
+    fun setStandalonePdrEnabled(enabled: Boolean) {
+        appScope.launch(serialDispatcher) {
+            pdr.setStandaloneMode(enabled)
+            if (enabled) {
+                inertialScanner.latestWorldOrientation()?.let(pdr::onOrientation)
+            }
+            dirty = true
+            publishSnapshot(force = true)
+        }
+    }
+
+    /** Manually advances the standalone pose forward along the current horizontal heading. */
+    fun nudgeStandaloneStep(distanceMeters: Float = 0.55f) {
+        appScope.launch(serialDispatcher) {
+            inertialScanner.latestWorldOrientation()?.let(pdr::onOrientation)
+            val nowNs = clock.elapsedNanos()
+            val stepped = pdr.nudgeStep(distanceMeters, nowNs) ?: return@launch
+            if (poseHistory.size >= POSE_HISTORY_CAPACITY) poseHistory.removeFirst()
+            poseHistory.addLast(stepped)
+            _spatialWrites.tryEmit(RfSpatialWrite.PdrFallbackPose(stepped))
+            dirty = true
+            publishSnapshot(force = true)
+        }
+    }
+
     /**
      * Switches between live hardware RF/IMU scanners and offline `.rslg` replay. While enabled,
      * physical scanners are paused while the coalesced snapshot publisher stays active so injected
@@ -222,6 +248,7 @@ class RfFusionCoordinator @Inject constructor(
 
     fun start(displayRotationDeg: Int = 0) {
         displayRotationDegrees = displayRotationDeg
+        inertialScanner.setDisplayRotationDegrees(displayRotationDeg)
         synchronized(lifecycleLock) {
             hostStarted = true
             if (replayMode) {
@@ -287,6 +314,7 @@ class RfFusionCoordinator @Inject constructor(
 
     fun onVisualPose(arCorePose: Pose3D, displayRotationDeg: Int = displayRotationDegrees) {
         displayRotationDegrees = displayRotationDeg
+        inertialScanner.setDisplayRotationDegrees(displayRotationDeg)
         appScope.launch(serialDispatcher) {
             pdr.onVisualPose(arCorePose)
             if (arCorePose.trackingQuality == TrackingQuality.TRACKING) {
@@ -405,7 +433,10 @@ class RfFusionCoordinator @Inject constructor(
     }
 
     private fun handleImu(frame: SensorFrame.Imu) {
-        if (!replayMode) frameTap?.invoke(frame)
+        if (!replayMode) {
+            frameTap?.invoke(frame)
+            pdr.onOrientation(inertialScanner.latestWorldOrientation())
+        }
         val rot = displayRotationDegrees
         val accel = if (rot != 0) CoordinateFrame.remapImuForDisplayRotation(frame.accelMps2, rot) else frame.accelMps2
         val gyro = if (rot != 0) CoordinateFrame.remapImuForDisplayRotation(frame.gyroRadPerSec, rot) else frame.gyroRadPerSec
@@ -579,7 +610,7 @@ class RfFusionCoordinator @Inject constructor(
         private const val MAX_RENDERED_NODES = 16
         private const val MAX_POSE_STALENESS_NANOS = 2_500_000_000L
         private const val BLE_EXPIRY_NANOS = 45_000_000_000L
-        private const val PDR_EMIT_INTERVAL_NANOS = 60_000_000L // ~16 Hz during AR drops
+        private const val PDR_EMIT_INTERVAL_NANOS = 50_000_000L // 20 Hz for smooth non-AR fusion
         private const val PUBLISH_INTERVAL_MS = 400L            // ~2.5 Hz snapshot coalesce
     }
 }

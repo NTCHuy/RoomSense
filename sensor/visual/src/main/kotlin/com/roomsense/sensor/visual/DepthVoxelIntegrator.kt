@@ -29,6 +29,8 @@ data class DepthIntegratorConfig(
     val carveStopMarginMeters: Float = 0.14f,
     /** Down-weights smoothed Automatic Depth relative to Raw Depth so sharp walls stay crisp. */
     val automaticDepthWeightScale: Float = 0.55f,
+    /** Weight scale for non-ARCore monocular parallax MVS hits (favors multi-frame consensus). */
+    val monocularParallaxWeightScale: Float = 0.52f,
     /** Hard per-frame hit cap to guarantee predictable latency on high-res ToF sensors. */
     val maxHitsPerFrame: Int = 4_800,
 )
@@ -69,9 +71,14 @@ class DepthVoxelIntegrator @Inject constructor() {
         val minMm = (cfg.minDepthMeters * 1_000f).toInt().coerceAtLeast(1)
         val maxMm = (cfg.maxDepthMeters * 1_000f).toInt().coerceAtMost(65_535)
         val minConfByte = (cfg.minConfidence * 255f).toInt().coerceIn(0, 255)
-        val modeScale = if (frame.sourceMode == DepthSourceMode.RAW_DEPTH) 1f else cfg.automaticDepthWeightScale
-        val stride = cfg.pixelStride.coerceAtLeast(1)
-        val carveEvery = cfg.rayCarveStride.coerceAtLeast(1)
+        val modeScale = when (frame.sourceMode) {
+            DepthSourceMode.RAW_DEPTH -> 1f
+            DepthSourceMode.AUTOMATIC_DEPTH -> cfg.automaticDepthWeightScale
+            DepthSourceMode.MONOCULAR_PARALLAX -> cfg.monocularParallaxWeightScale
+        }
+        // Monocular parallax grids are already subsampled (e.g. 26×20), so fuse every cell.
+        val stride = if (frame.sourceMode == DepthSourceMode.MONOCULAR_PARALLAX) 1 else cfg.pixelStride.coerceAtLeast(1)
+        val carveEvery = if (frame.sourceMode == DepthSourceMode.MONOCULAR_PARALLAX) 2 else cfg.rayCarveStride.coerceAtLeast(1)
         val invW = 1f / w.toFloat()
         val invH = 1f / h.toFloat()
         val inv255 = 1f / 255f

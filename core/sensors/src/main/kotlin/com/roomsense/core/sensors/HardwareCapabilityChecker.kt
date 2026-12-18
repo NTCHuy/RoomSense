@@ -77,6 +77,8 @@ class HardwareCapabilityChecker @Inject constructor(
 
         val hasUwb = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
             pm.hasSystemFeature(PackageManager.FEATURE_UWB)
+        val hasRotationVector = sensorManager?.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR) != null ||
+            sensorManager?.getDefaultSensor(Sensor.TYPE_GAME_ROTATION_VECTOR) != null
 
         return DeviceCapabilities(
             hasCamera = pm.hasSystemFeature(PackageManager.FEATURE_CAMERA_ANY),
@@ -92,6 +94,7 @@ class HardwareCapabilityChecker @Inject constructor(
             nativeAudioSampleRateHz = sampleRate,
             hasAccelerometer = sensorManager?.getDefaultSensor(Sensor.TYPE_ACCELEROMETER) != null,
             hasGyroscope = sensorManager?.getDefaultSensor(Sensor.TYPE_GYROSCOPE) != null,
+            hasRotationVector = hasRotationVector,
             hasMagnetometer = sensorManager?.getDefaultSensor(Sensor.TYPE_MAGNETIC_FIELD) != null,
             hasBarometer = sensorManager?.getDefaultSensor(Sensor.TYPE_PRESSURE) != null,
             hasLightSensor = sensorManager?.getDefaultSensor(Sensor.TYPE_LIGHT) != null,

@@ -15,8 +15,8 @@ import kotlin.math.max
 import kotlin.math.roundToInt
 
 /**
- * Compact, immutable, downsampled copy of an ARCore `YUV_420_888` CPU camera image (still in
- * physical sensor orientation) paired with the exact ARCore poses & rotated intrinsics.
+ * Compact, immutable, downsampled copy of an ARCore or Camera2 `YUV_420_888` CPU camera image
+ * (still in physical sensor orientation) paired with the exact poses & rotated intrinsics.
  *
  * Raw bytes are immediately discarded after inference and never persisted or displayed.
  */
@@ -34,11 +34,12 @@ class CapturedYuvFrame(
 )
 
 /**
- * Ultra-fast CPU subsampler for ARCore `Frame.acquireCameraImage()` (`YUV_420_888`).
+ * Ultra-fast CPU subsampler for ARCore `Frame.acquireCameraImage()` or Camera2 `ImageReader`
+ * (`YUV_420_888`).
  *
- * Copies only a small downsampled `~256 px` long-edge buffer on the ARCore callback thread
- * (`< 0.3 ms`) and closes the underlying [Image] immediately so ARCore's image pool is never
- * starved. YUV→ARGB conversion and CW upright rotation happen later on `@VisionInferenceExecutor`.
+ * Copies only a small downsampled `~256 px` long-edge buffer on the callback thread (`< 0.3 ms`)
+ * and closes the underlying [Image] immediately so image pools are never starved. YUV→ARGB
+ * conversion and CW upright rotation happen later on `@VisionInferenceExecutor`.
  */
 object YuvCameraExtractor {
 
@@ -90,80 +91,142 @@ object YuvCameraExtractor {
         }
 
         return image.use { img ->
-            val srcW = img.width
-            val srcH = img.height
-            val planes = img.planes
-            if (srcW <= 0 || srcH <= 0 || planes.size < 3) return@use null
-
-            val longEdge = targetLongEdge.coerceIn(128, 384)
-            val (dstW, dstH) = if (srcW >= srcH) {
-                longEdge to max(64, (longEdge * srcH.toFloat() / srcW).roundToInt())
-            } else {
-                max(64, (longEdge * srcW.toFloat() / srcH).roundToInt()) to longEdge
-            }
-
-            val yBuf = planes[0].buffer.duplicate()
-            val uBuf = planes[1].buffer.duplicate()
-            val vBuf = planes[2].buffer.duplicate()
-            val yRowStride = planes[0].rowStride
-            val yPixStride = planes[0].pixelStride
-            val uRowStride = planes[1].rowStride
-            val uPixStride = planes[1].pixelStride
-            val vRowStride = planes[2].rowStride
-            val vPixStride = planes[2].pixelStride
-
-            val count = dstW * dstH
-            val yOut = ByteArray(count)
-            val uOut = ByteArray(count)
-            val vOut = ByteArray(count)
-            val maxUvX = (srcW - 1) / 2
-            val maxUvY = (srcH - 1) / 2
-            val yMaxIdx = (yBuf.limit() - 1).coerceAtLeast(0)
-            val uMaxIdx = (uBuf.limit() - 1).coerceAtLeast(0)
-            val vMaxIdx = (vBuf.limit() - 1).coerceAtLeast(0)
-
-            var dstIdx = 0
-            for (dy in 0 until dstH) {
-                val sy = ((dy * srcH) / dstH).coerceIn(0, srcH - 1)
-                val uvY = (sy shr 1).coerceIn(0, maxUvY)
-                val yRow = sy * yRowStride
-                val uRow = uvY * uRowStride
-                val vRow = uvY * vRowStride
-                for (dx in 0 until dstW) {
-                    val sx = ((dx * srcW) / dstW).coerceIn(0, srcW - 1)
-                    val uvX = (sx shr 1).coerceIn(0, maxUvX)
-                    yOut[dstIdx] = yBuf.get((yRow + sx * yPixStride).coerceAtMost(yMaxIdx))
-                    uOut[dstIdx] = uBuf.get((uRow + uvX * uPixStride).coerceAtMost(uMaxIdx))
-                    vOut[dstIdx] = vBuf.get((vRow + uvX * vPixStride).coerceAtMost(vMaxIdx))
-                    dstIdx++
-                }
-            }
-
-            val scaleX = dstW.toFloat() / dims[0].toFloat()
-            val scaleY = dstH.toFloat() / dims[1].toFloat()
-            val uprightIntr = CameraRotationMath.rotateIntrinsicsCw(
-                sensorWidth = dstW,
-                sensorHeight = dstH,
-                fx = focal[0] * scaleX,
-                fy = focal[1] * scaleY,
-                cx = principal[0] * scaleX,
-                cy = principal[1] * scaleY,
-                rotCwDeg = rotCw,
-            )
-
-            CapturedYuvFrame(
+            extractFromYuvImage(
+                img = img,
                 timestampNanos = ts,
-                sensorWidth = dstW,
-                sensorHeight = dstH,
-                yPlane = yOut,
-                uPlane = uOut,
-                vPlane = vOut,
+                intrinsicsWidth = dims[0],
+                intrinsicsHeight = dims[1],
+                fx = focal[0],
+                fy = focal[1],
+                cx = principal[0],
+                cy = principal[1],
                 rotCwDeg = rotCw,
                 sensorPoseGrid = sensorPose,
                 displayPoseGrid = displayPose,
-                uprightIntrinsics = uprightIntr,
+                targetLongEdge = targetLongEdge,
             )
         }
+    }
+
+    /**
+     * Extracts a subsampled [CapturedYuvFrame] from a Camera2 `YUV_420_888` [Image] without
+     * closing [image] (caller owns [image] lifecycle). Used by non-ARCore Sensor-Fusion mode.
+     */
+    fun extractSubsampledFromCamera2(
+        image: Image,
+        timestampNanos: Long,
+        fx: Float,
+        fy: Float,
+        cx: Float,
+        cy: Float,
+        rotCwDeg: Int,
+        sensorPoseGrid: Pose3D,
+        displayPoseGrid: Pose3D,
+        targetLongEdge: Int = TARGET_LONG_EDGE,
+    ): CapturedYuvFrame? = extractFromYuvImage(
+        img = image,
+        timestampNanos = timestampNanos,
+        intrinsicsWidth = image.width,
+        intrinsicsHeight = image.height,
+        fx = fx,
+        fy = fy,
+        cx = cx,
+        cy = cy,
+        rotCwDeg = CameraRotationMath.normalizeQuarterTurn(rotCwDeg),
+        sensorPoseGrid = sensorPoseGrid,
+        displayPoseGrid = displayPoseGrid,
+        targetLongEdge = targetLongEdge,
+    )
+
+    private fun extractFromYuvImage(
+        img: Image,
+        timestampNanos: Long,
+        intrinsicsWidth: Int,
+        intrinsicsHeight: Int,
+        fx: Float,
+        fy: Float,
+        cx: Float,
+        cy: Float,
+        rotCwDeg: Int,
+        sensorPoseGrid: Pose3D,
+        displayPoseGrid: Pose3D,
+        targetLongEdge: Int,
+    ): CapturedYuvFrame? {
+        val srcW = img.width
+        val srcH = img.height
+        val planes = img.planes
+        if (srcW <= 0 || srcH <= 0 || intrinsicsWidth <= 0 || intrinsicsHeight <= 0 || planes.size < 3) {
+            return null
+        }
+
+        val longEdge = targetLongEdge.coerceIn(128, 384)
+        val (dstW, dstH) = if (srcW >= srcH) {
+            longEdge to max(64, (longEdge * srcH.toFloat() / srcW).roundToInt())
+        } else {
+            max(64, (longEdge * srcW.toFloat() / srcH).roundToInt()) to longEdge
+        }
+
+        val yBuf = planes[0].buffer.duplicate()
+        val uBuf = planes[1].buffer.duplicate()
+        val vBuf = planes[2].buffer.duplicate()
+        val yRowStride = planes[0].rowStride
+        val yPixStride = planes[0].pixelStride
+        val uRowStride = planes[1].rowStride
+        val uPixStride = planes[1].pixelStride
+        val vRowStride = planes[2].rowStride
+        val vPixStride = planes[2].pixelStride
+
+        val count = dstW * dstH
+        val yOut = ByteArray(count)
+        val uOut = ByteArray(count)
+        val vOut = ByteArray(count)
+        val maxUvX = (srcW - 1) / 2
+        val maxUvY = (srcH - 1) / 2
+        val yMaxIdx = (yBuf.limit() - 1).coerceAtLeast(0)
+        val uMaxIdx = (uBuf.limit() - 1).coerceAtLeast(0)
+        val vMaxIdx = (vBuf.limit() - 1).coerceAtLeast(0)
+
+        var dstIdx = 0
+        for (dy in 0 until dstH) {
+            val sy = ((dy * srcH) / dstH).coerceIn(0, srcH - 1)
+            val uvY = (sy shr 1).coerceIn(0, maxUvY)
+            val yRow = sy * yRowStride
+            val uRow = uvY * uRowStride
+            val vRow = uvY * vRowStride
+            for (dx in 0 until dstW) {
+                val sx = ((dx * srcW) / dstW).coerceIn(0, srcW - 1)
+                val uvX = (sx shr 1).coerceIn(0, maxUvX)
+                yOut[dstIdx] = yBuf.get((yRow + sx * yPixStride).coerceAtMost(yMaxIdx))
+                uOut[dstIdx] = uBuf.get((uRow + uvX * uPixStride).coerceAtMost(uMaxIdx))
+                vOut[dstIdx] = vBuf.get((vRow + uvX * vPixStride).coerceAtMost(vMaxIdx))
+                dstIdx++
+            }
+        }
+
+        val scaleX = dstW.toFloat() / intrinsicsWidth.toFloat()
+        val scaleY = dstH.toFloat() / intrinsicsHeight.toFloat()
+        val uprightIntr = CameraRotationMath.rotateIntrinsicsCw(
+            sensorWidth = dstW,
+            sensorHeight = dstH,
+            fx = fx * scaleX,
+            fy = fy * scaleY,
+            cx = cx * scaleX,
+            cy = cy * scaleY,
+            rotCwDeg = rotCwDeg,
+        )
+
+        return CapturedYuvFrame(
+            timestampNanos = timestampNanos,
+            sensorWidth = dstW,
+            sensorHeight = dstH,
+            yPlane = yOut,
+            uPlane = uOut,
+            vPlane = vOut,
+            rotCwDeg = rotCwDeg,
+            sensorPoseGrid = sensorPoseGrid,
+            displayPoseGrid = displayPoseGrid,
+            uprightIntrinsics = uprightIntr,
+        )
     }
 
     /**

@@ -64,6 +64,7 @@ import com.roomsense.sensor.visionhuman.HumanVisionCoordinator
 import com.roomsense.sensor.visionhuman.HumanVisionState
 import com.roomsense.sensor.visionhuman.ModelAssetStatus
 import com.roomsense.sensor.visual.DepthVoxelIntegrator
+import com.roomsense.sensor.visual.MonocularFlowDepthEstimator
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Job
@@ -131,6 +132,7 @@ private data class LocalScannerState(
     val showMiniMap: Boolean = true,
     val orbitCameraPreset: OrbitCameraPreset = OrbitCameraPreset.ISO,
     val isImportedArchiveLoaded: Boolean = false,
+    val isSensorFusionMode: Boolean = false,
     val arTrackingQuality: TrackingQuality = TrackingQuality.LIMITED_INITIALIZING,
     val arTrackingGuidance: String? = null,
     val arSessionError: String? = null,
@@ -194,6 +196,7 @@ data class ScannerUiState(
     val showMiniMap: Boolean = true,
     val orbitCameraPreset: OrbitCameraPreset = OrbitCameraPreset.ISO,
     val isImportedArchiveLoaded: Boolean = false,
+    val isSensorFusionMode: Boolean = false,
     val mapSnapshot: RoomMapSnapshot = RoomMapSnapshot(),
     val roomMetrics: RoomExportMetrics = RoomExportMetrics(),
     val rfState: RfFusionState = RfFusionState(),
@@ -297,6 +300,7 @@ class ScannerViewModel @Inject constructor(
             showMiniMap = loc.showMiniMap,
             orbitCameraPreset = loc.orbitCameraPreset,
             isImportedArchiveLoaded = loc.isImportedArchiveLoaded,
+            isSensorFusionMode = loc.isSensorFusionMode,
             mapSnapshot = map,
             roomMetrics = metrics,
             rfState = sens.rf,
@@ -351,19 +355,43 @@ class ScannerViewModel @Inject constructor(
         }
         refreshLibrary()
 
-        // Automatically degrade to the 3D Orbit viewer + demo room on ARCore-less devices / emulators.
+        // On ARCore-less devices with Camera + IMU, activate live Sensor-Fusion mapping instead of
+        // forcing the static demo room. Only fall back to 3D Orbit demo on headless emulators.
         viewModelScope.launch {
             capabilityChecker.capabilities.collect { caps ->
+                val arUnavailable = caps.arCoreInstallState == ArCoreInstallState.UNSUPPORTED_DEVICE ||
+                    caps.arCoreInstallState == ArCoreInstallState.UNKNOWN_ERROR
+                if (arUnavailable && caps.supportsSensorFusionFallback) {
+                    val wasEnabled = local.value.isSensorFusionMode
+                    rfCoordinator.setStandalonePdrEnabled(true)
+                    if (!wasEnabled) {
+                        humanVisionCoordinator.onFloorElevation(0f)
+                        local.update {
+                            it.copy(
+                                isSensorFusionMode = true,
+                                arTrackingQuality = TrackingQuality.PDR_FALLBACK,
+                                arTrackingGuidance = null,
+                            )
+                        }
+                        showBanner("Sensor-Fusion mode active (Camera2 + IMU-PDR + Sonar)")
+                    }
+                    return@collect
+                }
+                if (!arUnavailable && local.value.isSensorFusionMode) {
+                    rfCoordinator.setStandalonePdrEnabled(false)
+                    local.update { it.copy(isSensorFusionMode = false) }
+                }
                 val loc = local.value
                 if (!loc.userPinnedMode &&
                     !replayer.isReplayingNow &&
                     !loc.isImportedArchiveLoaded &&
-                    caps.arCoreInstallState == ArCoreInstallState.UNSUPPORTED_DEVICE &&
+                    arUnavailable &&
+                    !caps.supportsSensorFusionFallback &&
                     loc.viewportMode == ViewportMode.LIVE_AR
                 ) {
                     local.update { it.copy(viewportMode = ViewportMode.ORBIT_3D) }
                     loadDemoRoomInternal(showMessage = false)
-                    showBanner("ARCore unavailable — loaded interactive 3D demo room")
+                    showBanner("ARCore & sensors unavailable — loaded 3D demo room")
                 }
             }
         }
@@ -398,7 +426,16 @@ class ScannerViewModel @Inject constructor(
                     is RfSpatialWrite.PdrFallbackPose -> {
                         if (!replayer.isReplayingNow && local.value.arTrackingQuality != TrackingQuality.TRACKING) {
                             acousticCoordinator.onPose(write.poseGrid)
-                            mapEngine.onPdrFallbackPose(write.poseGrid, clock.epochMillis())
+                            val synthFloor = if (local.value.isSensorFusionMode) {
+                                MonocularFlowDepthEstimator.buildSyntheticFloorPlane(write.poseGrid)
+                            } else {
+                                null
+                            }
+                            mapEngine.onPdrFallbackPose(
+                                pdrGridPose = write.poseGrid,
+                                epochMillis = clock.epochMillis(),
+                                syntheticFloorPlane = synthFloor,
+                            )
                         }
                     }
                 }
@@ -530,7 +567,7 @@ class ScannerViewModel @Inject constructor(
         val caps = capabilityChecker.capabilities.value
         if (!loc.hasShownInitialPrompt &&
             !perms.hasCamera &&
-            caps.arCoreInstallState != ArCoreInstallState.UNSUPPORTED_DEVICE
+            (caps.arCoreInstallState != ArCoreInstallState.UNSUPPORTED_DEVICE || caps.supportsSensorFusionFallback)
         ) {
             local.update { it.copy(showPermissionsDialog = true, hasShownInitialPrompt = true) }
         }
@@ -589,6 +626,11 @@ class ScannerViewModel @Inject constructor(
                 depthHealthy = if (mode == ViewportMode.ORBIT_3D) false else it.depthHealthy,
             )
         }
+    }
+
+    fun nudgeSensorFusionStep() {
+        if (!local.value.isSensorFusionMode) return
+        rfCoordinator.nudgeStandaloneStep()
     }
 
     fun toggleScanningPaused() {
@@ -1447,6 +1489,24 @@ class ScannerViewModel @Inject constructor(
                         modality, SensorAvailability.REPLAY_MODE, SensorHealth.Active,
                         "Synthetic 3D room replay active",
                     )
+                    loc.isSensorFusionMode -> when {
+                        !perms.hasCamera -> SensorPillState(
+                            modality, SensorAvailability.MISSING_PERMISSION, SensorHealth.Idle,
+                            "Grant Camera permission to start Sensor-Fusion scan",
+                        )
+                        loc.viewportMode == ViewportMode.ORBIT_3D -> SensorPillState(
+                            modality, SensorAvailability.AVAILABLE, SensorHealth.Idle,
+                            "Sensor-Fusion paused while inspecting 3D Orbit view",
+                        )
+                        rf.environment.pdrActive -> SensorPillState(
+                            modality, SensorAvailability.AVAILABLE, SensorHealth.Active,
+                            "Sensor-Fusion 6-DoF · IMU-PDR (${rf.environment.pdrStepCount} steps)",
+                        )
+                        else -> SensorPillState(
+                            modality, SensorAvailability.AVAILABLE, SensorHealth.Starting,
+                            "Initializing Sensor-Fusion (IMU + Rotation Vector)…",
+                        )
+                    }
                     !caps.hasCamera || caps.arCoreInstallState == ArCoreInstallState.UNSUPPORTED_DEVICE -> SensorPillState(
                         modality, SensorAvailability.UNSUPPORTED_HARDWARE, SensorHealth.Unavailable,
                         "ARCore is not supported on this device",
@@ -1486,6 +1546,31 @@ class ScannerViewModel @Inject constructor(
                         modality, SensorAvailability.REPLAY_MODE, SensorHealth.Active,
                         "Synthetic voxel depth · ${map.stats.occupiedVoxels} voxels (${map.stats.activeTriangles} tris)",
                     )
+                    loc.isSensorFusionMode -> when {
+                        !perms.hasCamera -> SensorPillState(
+                            modality, SensorAvailability.MISSING_PERMISSION, SensorHealth.Idle,
+                            "Grant Camera permission for Parallax MVS depth",
+                        )
+                        loc.isScanningPaused -> SensorPillState(
+                            modality, SensorAvailability.AVAILABLE, SensorHealth.Idle,
+                            "Parallax MVS paused (${map.stats.depthFramesIntegrated} frames integrated)",
+                        )
+                        loc.viewportMode == ViewportMode.ORBIT_3D -> SensorPillState(
+                            modality, SensorAvailability.AVAILABLE, SensorHealth.Idle,
+                            "${map.stats.depthFramesIntegrated} MVS frames fused · inspecting 3D view",
+                        )
+                        loc.depthHealthy -> {
+                            val ms = String.format(Locale.US, "%.1f", map.stats.lastDepthIntegrationMs)
+                            SensorPillState(
+                                modality, SensorAvailability.AVAILABLE, SensorHealth.Active,
+                                "Parallax MVS fusing · ${map.stats.depthFramesIntegrated} frames (${ms} ms/frame)",
+                            )
+                        }
+                        else -> SensorPillState(
+                            modality, SensorAvailability.AVAILABLE, SensorHealth.Starting,
+                            "Walk or tap +Step to build parallax baseline…",
+                        )
+                    }
                     !caps.hasCamera || caps.arCoreInstallState == ArCoreInstallState.UNSUPPORTED_DEVICE -> SensorPillState(
                         modality, SensorAvailability.UNSUPPORTED_HARDWARE, SensorHealth.Unavailable,
                         "Requires ARCore Depth API",

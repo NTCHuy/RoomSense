@@ -78,27 +78,42 @@ fun ScannerScreen(
 
     Box(modifier = modifier.fillMaxSize()) {
         when (state.viewportMode) {
-            ViewportMode.LIVE_AR -> ArRoomViewport(
-                state = state,
-                canAcceptDepthFrame = viewModel::canAcceptDepthFrame,
-                canAcceptCameraFrame = viewModel::canAcceptCameraFrame,
-                onFrameExtracted = viewModel::onArFrameExtracted,
-                onDepthFrameExtracted = viewModel::onDepthFrameExtracted,
-                onCameraFrameExtracted = viewModel::onCameraFrameExtracted,
-                onDepthSupportDetected = viewModel::onDepthSupportDetected,
-                onTrackingFailureChanged = viewModel::onTrackingFailureChanged,
-                onSessionFailed = viewModel::onArSessionFailed,
-                onRequestCameraPermission = {
-                    val missing = state.permissions.missingFor(PermissionGroup.CAMERA)
-                    if (missing.isNotEmpty()) {
-                        permissionLauncher.launch(missing.toTypedArray())
-                    } else {
-                        viewModel.setPermissionsDialogVisible(true)
-                    }
-                },
-                onInstallArCore = { viewModel.requestArCoreInstall(activity) },
-                onSwitchToDemoOrbit = viewModel::continueInDemoMode,
-            )
+            ViewportMode.LIVE_AR -> if (
+                state.isSensorFusionMode &&
+                state.permissions.hasCamera &&
+                state.capabilities.hasCamera
+            ) {
+                Camera2SensorViewport(
+                    state = state,
+                    canAcceptDepthFrame = viewModel::canAcceptDepthFrame,
+                    canAcceptCameraFrame = viewModel::canAcceptCameraFrame,
+                    onDepthFrameExtracted = viewModel::onDepthFrameExtracted,
+                    onCameraFrameExtracted = viewModel::onCameraFrameExtracted,
+                    onNudgeStep = viewModel::nudgeSensorFusionStep,
+                )
+            } else {
+                ArRoomViewport(
+                    state = state,
+                    canAcceptDepthFrame = viewModel::canAcceptDepthFrame,
+                    canAcceptCameraFrame = viewModel::canAcceptCameraFrame,
+                    onFrameExtracted = viewModel::onArFrameExtracted,
+                    onDepthFrameExtracted = viewModel::onDepthFrameExtracted,
+                    onCameraFrameExtracted = viewModel::onCameraFrameExtracted,
+                    onDepthSupportDetected = viewModel::onDepthSupportDetected,
+                    onTrackingFailureChanged = viewModel::onTrackingFailureChanged,
+                    onSessionFailed = viewModel::onArSessionFailed,
+                    onRequestCameraPermission = {
+                        val missing = state.permissions.missingFor(PermissionGroup.CAMERA)
+                        if (missing.isNotEmpty()) {
+                            permissionLauncher.launch(missing.toTypedArray())
+                        } else {
+                            viewModel.setPermissionsDialogVisible(true)
+                        }
+                    },
+                    onInstallArCore = { viewModel.requestArCoreInstall(activity) },
+                    onSwitchToDemoOrbit = viewModel::continueInDemoMode,
+                )
+            }
 
             ViewportMode.ORBIT_3D -> OrbitRoomViewport(
                 snapshot = state.mapSnapshot,

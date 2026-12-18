@@ -248,7 +248,7 @@ class AcousticSonarCoordinator @Inject constructor(
 
         var maxVal = 1e-6f
         for (i in 0 until n) if (env[i] > maxVal) maxVal = env[i]
-        val norm = FloatArray(n) { i -> (env[i] / maxVal).coerceIn(0f, 1f) }
+        val norm = FloatArray(n) { (env[i] / maxVal).coerceIn(0f, 1f) }
 
         val peaks = ArrayList<AcousticEchoPeak>(3)
         for (i in 1 until n - 1) {

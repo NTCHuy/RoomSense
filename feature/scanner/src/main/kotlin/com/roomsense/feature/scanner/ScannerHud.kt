@@ -182,6 +182,7 @@ internal fun ScannerHud(
                 mode = state.viewportMode,
                 replayMode = state.replayMode,
                 isImportedArchive = state.isImportedArchiveLoaded,
+                isSensorFusionMode = state.isSensorFusionMode,
                 allPermissionsGranted = state.permissions.allGranted,
                 onSelectMode = onSelectMode,
                 onOpenExport = {
@@ -207,7 +208,7 @@ internal fun ScannerHud(
                 } else {
                     null
                 }
-                androidx.compose.animation.AnimatedVisibility(
+                AnimatedVisibility(
                     visible = guidance != null,
                     enter = fadeIn(),
                     exit = fadeOut(),
@@ -339,6 +340,7 @@ private fun TopBar(
     mode: ViewportMode,
     replayMode: ReplayModeState,
     isImportedArchive: Boolean,
+    isSensorFusionMode: Boolean,
     allPermissionsGranted: Boolean,
     onSelectMode: (ViewportMode) -> Unit,
     onOpenExport: () -> Unit,
@@ -351,6 +353,7 @@ private fun TopBar(
         isRec -> Triple("REC", Coral, Coral)
         isRep -> Triple("REP", Sky, Sky)
         isImportedArchive -> Triple("ARC", Emerald, Emerald)
+        isSensorFusionMode -> Triple("SF", Teal, Teal)
         else -> Triple("P6", Cyan, Cyan)
     }
 
@@ -399,7 +402,7 @@ private fun TopBar(
         ) {
             Row(modifier = Modifier.padding(2.5.dp)) {
                 ModeSegment(
-                    label = "Live AR",
+                    label = if (isSensorFusionMode) "Live Scan" else "Live AR",
                     selected = mode == ViewportMode.LIVE_AR,
                     onClick = { onSelectMode(ViewportMode.LIVE_AR) },
                 )
@@ -974,6 +977,7 @@ private fun TelemetryDock(
         state.replayMode == ReplayModeState.DEMO_SYNTHETIC -> "DEMO" to Cyan
         state.viewportMode == ViewportMode.ORBIT_3D -> "ORBIT" to Cyan
         state.arTrackingQuality == TrackingQuality.TRACKING -> "LOCKED" to Emerald
+        state.isSensorFusionMode -> "FUSION" to Teal
         pose.trackingQuality == TrackingQuality.PDR_FALLBACK || state.rfState.environment.pdrActive -> "PDR" to Violet
         state.arTrackingQuality == TrackingQuality.LIMITED_INITIALIZING -> "INIT" to Amber
         state.arTrackingQuality == TrackingQuality.LIMITED_RELOCALIZING -> "RELOC" to Amber
@@ -1081,7 +1085,11 @@ private fun TelemetryDock(
                     MetricChip("${snap.stats.trackedHumanCount}", "ppl")
                 }
                 if (snap.stats.depthFramesIntegrated > 0L) {
-                    val modeTag = if (state.lastDepthSourceMode?.name == "AUTOMATIC_DEPTH") "auto" else "raw"
+                    val modeTag = when (state.lastDepthSourceMode?.name) {
+                        "AUTOMATIC_DEPTH" -> "auto"
+                        "MONOCULAR_PARALLAX" -> "mvs"
+                        else -> "raw"
+                    }
                     val ms = String.format(Locale.US, "%.1fms", snap.stats.lastDepthIntegrationMs)
                     MetricChip("${snap.stats.depthFramesIntegrated}", "$modeTag · $ms")
                 } else {

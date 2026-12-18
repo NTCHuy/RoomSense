@@ -9,15 +9,13 @@ import kotlin.math.abs
 import kotlin.math.pow
 
 /**
- * Short-term **Pedestrian Dead Reckoning (PDR)** with barometric elevation stabilization.
+ * **Pedestrian Dead Reckoning (PDR)** with barometric elevation stabilization and optional
+ * continuous standalone sensor-fusion mode for devices without ARCore support.
  *
- * Bridges brief ARCore tracking drops (`PAUSED` / `LOST`, e.g., sweeping across a blank white wall
- * or dark corner) up to [maxFallbackDurationSec]:
- * - Continuously anchors pose, stationary gyro bias, gravity magnitude, and barometric altitude
- *   offset while ARCore is `TRACKING`.
- * - During drops, integrates bias-corrected gyroscope angular velocity around world axes,
- *   advances horizontally using a Weinberg peak-valley step detector (`L = K * (a_max - a_min)^0.25`),
- *   and stabilizes `Y` via EMA-smoothed barometric pressure delta (or holds `Y` if no barometer).
+ * - On ARCore devices, bridges brief tracking drops (`PAUSED` / `LOST`) up to [maxFallbackDurationSec].
+ * - In standalone mode ([setStandaloneMode]), initializes at handheld eye height (`1.35 m`),
+ *   fuses drift-free hardware rotation-vector orientation when available, runs continuously
+ *   without timeout, and supports both automatic Weinberg step detection and manual step nudges.
  */
 class ImuBarometerPdr(
     private val stepThresholdMps2: Float = 1.15f,
@@ -25,6 +23,11 @@ class ImuBarometerPdr(
     private val weinbergK: Float = 0.48f,
     private val maxFallbackDurationSec: Float = 15.0f,
 ) {
+    private var standaloneMode: Boolean = false
+    private var standaloneInitialHeightM: Float = DEFAULT_HANDHELD_HEIGHT_M
+    private var latestWorldOrientation: Quat? = null
+    private var standaloneYawOffset: Quat? = null
+
     private var anchorPose: Pose3D? = null
     private var currentPose: Pose3D? = null
     private var visualLostSinceNanos: Long = 0L
@@ -48,7 +51,70 @@ class ImuBarometerPdr(
     private var anchorBaroAltitudeM: Float? = null
 
     val isFallbackActive: Boolean
-        get() = !isVisualTracking && currentPose != null && visualLostSinceNanos > 0L
+        get() = !isVisualTracking && currentPose != null && (standaloneMode || visualLostSinceNanos > 0L)
+
+    /** Enables or disables continuous non-ARCore standalone 6-DoF tracking mode. */
+    fun setStandaloneMode(enabled: Boolean, initialHeightMeters: Float = DEFAULT_HANDHELD_HEIGHT_M) {
+        standaloneMode = enabled
+        standaloneInitialHeightM = initialHeightMeters.coerceIn(0.4f, 2.2f)
+        if (enabled && currentPose == null) {
+            val initRot = alignedStandaloneOrientation() ?: Quat.IDENTITY
+            val seed = Pose3D(
+                position = Vec3(0f, standaloneInitialHeightM, 0f),
+                rotation = initRot,
+                timestampNanos = lastImuTimestampNanos,
+                frameId = FrameId.ARCORE_WORLD,
+                trackingQuality = TrackingQuality.PDR_FALLBACK,
+            )
+            anchorPose = seed
+            currentPose = seed
+            anchorBaroAltitudeM = smoothedAltitudeM
+        }
+    }
+
+    /** Supplies drift-free hardware rotation-vector orientation in Y-up world coordinates. */
+    fun onOrientation(worldOrientation: Quat?) {
+        if (worldOrientation == null) return
+        if (standaloneMode && standaloneYawOffset == null) {
+            standaloneYawOffset = Quat.fromYawRadians(-worldOrientation.toYawRadians())
+        }
+        latestWorldOrientation = worldOrientation
+    }
+
+    /** Manually advances the standalone pose forward along the current horizontal heading. */
+    fun nudgeStep(distanceMeters: Float = 0.55f, timestampNanos: Long = lastImuTimestampNanos): Pose3D? {
+        if (isVisualTracking) return null
+        val base = currentPose ?: if (standaloneMode) {
+            Pose3D(
+                position = Vec3(0f, standaloneInitialHeightM, 0f),
+                rotation = alignedStandaloneOrientation() ?: Quat.IDENTITY,
+                timestampNanos = timestampNanos,
+                frameId = FrameId.ARCORE_WORLD,
+                trackingQuality = TrackingQuality.PDR_FALLBACK,
+            ).also {
+                anchorPose = it
+                currentPose = it
+            }
+        } else {
+            return null
+        }
+
+        val rot = alignedStandaloneOrientation() ?: base.rotation
+        val fwd = rot.rotate(Vec3.FORWARD)
+        val horiz = Vec3(fwd.x, 0f, fwd.z)
+        val dir = if (horiz.lengthSquared() > 1e-4f) horiz.normalized() else Vec3(0f, 0f, -1f)
+        val nextPos = base.position + dir * distanceMeters.coerceIn(0.10f, 1.25f)
+        stepCount++
+        val updated = Pose3D(
+            position = nextPos,
+            rotation = rot,
+            timestampNanos = if (timestampNanos > 0L) timestampNanos else base.timestampNanos,
+            frameId = FrameId.ARCORE_WORLD,
+            trackingQuality = TrackingQuality.PDR_FALLBACK,
+        )
+        currentPose = updated
+        return updated
+    }
 
     /** Called on every ARCore pose update. Re-anchors PDR whenever tracking is healthy. */
     fun onVisualPose(arCorePose: Pose3D) {
@@ -84,8 +150,8 @@ class ImuBarometerPdr(
 
     /**
      * Processes one calibrated IMU sample (`accel` in m/s², `gyro` in rad/s, device frame).
-     * Returns an updated [Pose3D] tagged [TrackingQuality.PDR_FALLBACK] while ARCore is lost and
-     * within [maxFallbackDurationSec]; returns `null` when visual tracking is active or expired.
+     * Returns an updated [Pose3D] tagged [TrackingQuality.PDR_FALLBACK] while ARCore is lost
+     * (within [maxFallbackDurationSec]) or continuously while [standaloneMode] is active.
      */
     fun onImu(timestampNanos: Long, accelMps2: Vec3, gyroRadPerSec: Vec3): Pose3D? {
         val dt = if (lastImuTimestampNanos > 0L && timestampNanos > lastImuTimestampNanos) {
@@ -108,18 +174,39 @@ class ImuBarometerPdr(
         smoothedDynAccel += 0.30f * (dyn - smoothedDynAccel)
 
         if (isVisualTracking) return null
-        val pose = currentPose ?: return null
-        val lostStart = if (visualLostSinceNanos > 0L) visualLostSinceNanos else timestampNanos
-        if (visualLostSinceNanos == 0L) visualLostSinceNanos = lostStart
 
-        val elapsedSec = (timestampNanos - lostStart) * 1e-9f
-        if (elapsedSec > maxFallbackDurationSec) {
-            return null
+        var pose = currentPose
+        if (pose == null) {
+            if (!standaloneMode) return null
+            val seed = Pose3D(
+                position = Vec3(0f, standaloneInitialHeightM, 0f),
+                rotation = alignedStandaloneOrientation() ?: Quat.IDENTITY,
+                timestampNanos = timestampNanos,
+                frameId = FrameId.ARCORE_WORLD,
+                trackingQuality = TrackingQuality.PDR_FALLBACK,
+            )
+            anchorPose = seed
+            currentPose = seed
+            anchorBaroAltitudeM = smoothedAltitudeM
+            pose = seed
         }
 
-        // 1. Integrate bias-corrected gyroscope angular velocity (small-angle quaternion update).
-        var nextRot = pose.rotation
-        if (dt > 0f) {
+        if (!standaloneMode) {
+            val lostStart = if (visualLostSinceNanos > 0L) visualLostSinceNanos else timestampNanos
+            if (visualLostSinceNanos == 0L) visualLostSinceNanos = lostStart
+            val elapsedSec = (timestampNanos - lostStart) * 1e-9f
+            if (elapsedSec > maxFallbackDurationSec) {
+                return null
+            }
+        }
+
+        // 1. Prefer drift-free hardware rotation-vector orientation in standalone mode, else integrate gyro.
+        var nextRot = if (standaloneMode) {
+            alignedStandaloneOrientation() ?: pose.rotation
+        } else {
+            pose.rotation
+        }
+        if ((!standaloneMode || latestWorldOrientation == null) && dt > 0f) {
             val omega = gyroRadPerSec - gyroBias
             val angle = omega.length() * dt
             if (angle > 1e-6f) {
@@ -158,7 +245,7 @@ class ImuBarometerPdr(
             }
         }
 
-        // 3. Stabilize elevation Y using barometric delta relative to the ARCore loss anchor.
+        // 3. Stabilize elevation Y using barometric delta relative to the anchor.
         val baseY = anchorPose?.position?.y ?: pose.position.y
         val curAlt = smoothedAltitudeM
         val refAlt = anchorBaroAltitudeM
@@ -177,13 +264,19 @@ class ImuBarometerPdr(
             trackingQuality = TrackingQuality.PDR_FALLBACK,
         )
         currentPose = updated
-        // Return updated pose (callers throttle publication to ~15–20 Hz or emit immediately on step).
-        return if (stepped || dt > 0f) updated else null
+        return if (stepped || dt > 0f || standaloneMode) updated else null
+    }
+
+    private fun alignedStandaloneOrientation(): Quat? {
+        val raw = latestWorldOrientation ?: return null
+        val yawOff = standaloneYawOffset ?: return raw
+        return (yawOff * raw).normalized()
     }
 
     fun reset() {
         anchorPose = null
         currentPose = null
+        standaloneYawOffset = null
         visualLostSinceNanos = 0L
         isVisualTracking = false
         lastImuTimestampNanos = 0L
@@ -195,9 +288,14 @@ class ImuBarometerPdr(
         stepCount = 0
         smoothedAltitudeM = null
         anchorBaroAltitudeM = null
+        if (standaloneMode) {
+            setStandaloneMode(true, standaloneInitialHeightM)
+        }
     }
 
     companion object {
+        const val DEFAULT_HANDHELD_HEIGHT_M = 1.35f
+
         fun pressureToAltitudeMeters(pressureHpa: Float): Float =
             (44_330.0 * (1.0 - (pressureHpa.toDouble() / 1013.25).pow(0.19029495))).toFloat()
     }
